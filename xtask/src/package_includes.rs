@@ -3,7 +3,7 @@ use std::path::{Component, Path, PathBuf};
 
 use syn::visit::Visit;
 
-fn normal(path: &Path) -> PathBuf {
+pub(crate) fn normal(path: &Path) -> PathBuf {
     let mut out = PathBuf::new();
     for part in path.components() {
         if part == Component::ParentDir {

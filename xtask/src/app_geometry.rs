@@ -700,7 +700,7 @@ impl Parsed {
                 if !seen.insert((rel.clone(), owns)) {
                     continue;
                 }
-                if let Some(entry) = base.overlay.get(&rel) {
+                if let Some(entry) = overlay_entry(&base.overlay, &rel) {
                     if let Some(text) = entry {
                         by_text.entry(text.clone()).or_default().push((rel, owns));
                     }
@@ -782,8 +782,15 @@ impl Parsed {
     }
 }
 
+/// What the overlay holds for the module file `rel`. git names a file by its plain path, while a
+/// `#[path = "../x.rs"]` module keeps the `..` of its attribute (`crates/a/src/../x.rs`), so the
+/// path is resolved before it is looked up.
+fn overlay_entry<'a>(overlay: &'a HashMap<String, Option<String>>, rel: &str) -> Option<&'a Option<String>> {
+    overlay.get(&crate::package_includes::normal(Path::new(rel)).to_string_lossy().replace('\\', "/"))
+}
+
 fn base_exists(root: &Path, overlay: &HashMap<String, Option<String>>, rel: &str) -> bool {
-    match overlay.get(rel) {
+    match overlay_entry(overlay, rel) {
         Some(Some(_)) => true,
         Some(None) => false,
         None => root.join(rel).is_file(),
@@ -1591,6 +1598,42 @@ mod tests {
     #[test]
     fn the_workspace_has_no_new_app_geometry() {
         run(Path::new(env!("CARGO_MANIFEST_DIR")).parent().unwrap(), &[]).unwrap();
+    }
+
+    /// A change in a file that a `#[path = "../x.rs"]` module names is judged against that file at
+    /// the base, as any other file's is.
+    #[test]
+    fn a_site_added_in_a_path_module_outside_src_is_new() {
+        let dir = TempDir(std::env::temp_dir().join(format!("xtask-app-geometry-path-{}", std::process::id())));
+        let root = dir.0.as_path();
+        let _ = std::fs::remove_dir_all(root);
+        let write = |file: &str, text: &str| {
+            let path = root.join(file);
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            std::fs::write(path, text).unwrap();
+        };
+        let git = |args: &[&str]| {
+            let mut c = Command::new("git");
+            c.env_remove("GIT_DIR").env_remove("GIT_INDEX_FILE").env_remove("GIT_WORK_TREE").arg("-C").arg(root);
+            c.args(["-c", "user.name=t", "-c", "user.email=t@t", "-c", "commit.gpgsign=false"]).args(args);
+            assert!(c.output().unwrap().status.success(), "git {args:?}");
+        };
+        let old = "fn old(p: V, q: V) -> f64 { p.distance(q) }\n";
+        write("crates/a/src/lib.rs", "#[path = \"../data/x.rs\"]\nmod x;\n");
+        write("crates/a/data/x.rs", old);
+        git(&["init", "-q"]);
+        git(&["add", "."]);
+        git(&["commit", "-q", "--no-verify", "-m", "base"]);
+        write("crates/a/data/x.rs", &format!("{old}fn new(p: V, q: V) -> f64 {{ p.distance(q) }}\n"));
+
+        let crates = [AppCrate { dir: "crates/a".into(), roots: vec!["crates/a/src/lib.rs".into()] }];
+        let mut parsed = Parsed::read(&[(root, false)], &crates);
+        let now = scan(root, &crates, false, &parsed).unwrap();
+        let base = ExtractedBase { rev: "HEAD".into(), list: None, overlay: read_base_overlay(root, "HEAD", &crates).unwrap() };
+        parsed.extend_with_base(root, &base, &crates);
+        let before = base.scan(root, &crates, &parsed).unwrap();
+        assert_eq!(now.keys().collect::<Vec<_>>(), ["crates/a/src/../data/x.rs:new", "crates/a/src/../data/x.rs:old"]);
+        assert_eq!(before.sites.iter().collect::<Vec<_>>(), ["crates/a/src/../data/x.rs:old"]);
     }
 
     /// #22688: `--base REF` names the base (as `ci --base REF` passes it on); a base git has no merge

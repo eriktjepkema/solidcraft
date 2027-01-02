@@ -437,7 +437,8 @@ impl<'ast> syn::visit::Visit<'ast> for ArrayGuard {
 /// comments or strings inside the list (such as `// a) first; b) second`) can never hide a violation.
 fn may_have_array_const_or_static(source: &str) -> bool {
     let b = source.as_bytes();
-    let is_id = |c: u8| c.is_ascii_alphanumeric() || c == b'_';
+    // A byte past ASCII is part of a name too (`const GRÖSSEN: [..]`).
+    let is_id = |c: u8| c.is_ascii_alphanumeric() || c == b'_' || !c.is_ascii();
     // Returns `None` on an unterminated block comment so the caller falls back to full parsing.
     let skip_ws_comments = |mut j: usize| -> Option<usize> {
         loop {
@@ -624,6 +625,8 @@ mod tests {
         // Comments with unmatched brackets and semicolons inside an array never bypass the check (#45935).
         let commented = format!("const COMMENTED: [u8; 14] = [\n    // a) first; b) second\n{}];", "    0,\n".repeat(14));
         assert_eq!(array_violations(&commented).unwrap(), ["COMMENTED"]);
+        // Nor does a name with a letter outside ASCII.
+        assert_eq!(array_violations(&commented.replace("COMMENTED", "GRÖSSEN")).unwrap(), ["GRÖSSEN"]);
     }
 
     #[test]

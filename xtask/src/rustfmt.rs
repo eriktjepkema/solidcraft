@@ -79,8 +79,8 @@ fn collect_cfg_attr_paths(meta: &syn::Meta, out: &mut Vec<String>) -> Option<()>
 
 /// Out-of-line module files declared anywhere in `items` (including `#[cfg(test)]` and
 /// `#[cfg_attr(..., path = "...")]`), skipping `#[rustfmt::skip]` modules. Returns `None` if a
-/// `#[path = ...]` cannot be resolved literally, so the caller can fall back to checking the root
-/// unsplit.
+/// `#[path = ...]` cannot be resolved literally or a module's file is not found, so the caller can
+/// fall back to checking the root unsplit.
 fn declared_all_mods(items: &[syn::Item], here: &Path, dir: &Path, out: &mut Vec<(PathBuf, bool)>) -> Option<()> {
     for item in items {
         let syn::Item::Mod(m) = item else { continue };
@@ -115,15 +115,14 @@ fn declared_all_mods(items: &[syn::Item], here: &Path, dir: &Path, out: &mut Vec
                 declared_all_mods(inner, &base, &base, out)?;
             }
             None => {
+                // A module file that is not where it is looked for is rustfmt's to find or report.
                 let push_path = |out: &mut Vec<(PathBuf, bool)>, p: &str| {
                     let file = here.join(p);
                     let owns = matches!(file.file_name().and_then(|n| n.to_str()), Some("mod.rs" | "lib.rs" | "main.rs"));
-                    if file.is_file() {
-                        out.push((file, owns));
-                    }
+                    file.is_file().then(|| out.push((file, owns)))
                 };
                 if let Some(p) = &custom_path {
-                    push_path(out, p);
+                    push_path(out, p)?;
                 } else {
                     let flat = dir.join(format!("{name}.rs"));
                     let nested = dir.join(&name).join("mod.rs");
@@ -131,10 +130,12 @@ fn declared_all_mods(items: &[syn::Item], here: &Path, dir: &Path, out: &mut Vec
                         out.push((flat, false));
                     } else if nested.is_file() {
                         out.push((nested, true));
+                    } else {
+                        return None;
                     }
                 }
                 for p in &cfg_paths {
-                    push_path(out, p);
+                    push_path(out, p)?;
                 }
             }
         }
@@ -657,6 +658,9 @@ mod tests {
         let (subtrees, branches) = split_large_root(&dir.join("src/lib.rs"), 10_000, &mut cache).unwrap();
         assert_eq!(names(&branches), ["lib.rs"]);
         assert_eq!(names(&subtrees), ["a.rs", "a_wasm.rs", "mod.rs", "t.rs"]);
+        // A module whose file is not found is not left out in silence: the root is checked whole.
+        std::fs::remove_file(dir.join("src/t.rs")).unwrap();
+        assert!(split_large_root(&dir.join("src/lib.rs"), 0, &mut cache).is_none());
         let _ = std::fs::remove_dir_all(&dir);
     }
 

@@ -777,7 +777,8 @@ pub(crate) fn may_contain_ident_path(source: &str, idents: &std::collections::Ha
                 while j < b.len() && b[j].is_ascii_whitespace() {
                     j += 1;
                 }
-                if j + 1 < b.len() && b[j] == b':' && b[j + 1] == b':' {
+                // A comment may stand between the name and its `::`: the full scan decides.
+                if matches!(b.get(j..j + 2), Some(b"::" | b"//" | b"/*")) {
                     return true;
                 }
             }
@@ -992,6 +993,16 @@ mod tests {
         let id_set: std::collections::HashSet<&[u8]> = id_list.iter().map(|s| s.as_bytes()).collect();
         for src in ["fn f(c: char) { if c == '\"' { solidcore::x(); } }", "fn f(c: u8) { if c == b'\"' { solidcore::x(); } }"] {
             assert!(may_contain_ident_path(src, &id_set), "pre-filter missed path after quote literal: {src}");
+            assert_eq!(file_paths(src, &id_list, &[]).unwrap(), [(1, "solidcore::x".to_owned())], "{src}");
+        }
+    }
+
+    #[test]
+    fn a_comment_before_the_separator_does_not_hide_a_path() {
+        let id_list = idents();
+        let id_set: std::collections::HashSet<&[u8]> = id_list.iter().map(|s| s.as_bytes()).collect();
+        for src in ["fn f() { solidcore /* why */ ::x(); }", "fn f() { solidcore // why\n::x(); }"] {
+            assert!(may_contain_ident_path(src, &id_set), "pre-filter missed the path: {src}");
             assert_eq!(file_paths(src, &id_list, &[]).unwrap(), [(1, "solidcore::x".to_owned())], "{src}");
         }
     }
