@@ -72,7 +72,7 @@ pub fn component_import_issues<'a>(doc: &Document, model: &'a Model) -> BTreeMap
 /// built, of `bodies`, say which it is, for a part below the root can have its name: each sits as
 /// many components below the import's own as its product is deep in the file, and one fewer when the
 /// root is the import's own component. Most of them decide, as the design can move some.
-fn one_root_built(doc: &Document, feature: &Feature, bodies: &[ModelBody]) -> bool {
+fn one_root_built(doc: &Document, feature: &Feature, bodies: &crate::BodySlice) -> bool {
     let FeatureKind::Import { components, skip, .. } = &feature.kind else { return false };
     let mut built = components.iter().filter(|root| root.builds_any(skip));
     let (Some(root), None) = (built.next(), built.next()) else { return false };
