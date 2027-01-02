@@ -1004,8 +1004,9 @@ pub struct TimelineEditResult {
     /// That a loft saved leaning off its guide rails follows them after this edit, or that a
     /// reduced fillet, kept at the radius an older version saved it with, gets the size this
     /// version builds. Also each cut that the edit makes split a body, or split it into more
-    /// pieces, with the pieces' names and volumes, and what went from the configuration table with
-    /// an input the edit took away, with the cells that still read one. Absent otherwise.
+    /// pieces, with the pieces' names and volumes; what went from the configuration table with
+    /// an input the edit took away, with the cells that still read one; and how many faces Delete
+    /// Face removed beyond its pick. Absent otherwise.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub note: Option<String>,
     /// Joints and mates that solved before and cannot now (the face, edge or origin they hold went),
@@ -2147,7 +2148,7 @@ pub struct TimelineRedefined {
     /// kept at the radius an older version saved it with, gets the size this version builds, or
     /// which bodies an edit that names its bodies leaves the material and colour of behind. Also
     /// what went from the configuration table with an input the edit took away, and the cells that
-    /// still read one.
+    /// still read one; and how many faces Delete Face removed beyond its pick.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub note: Option<String>,
     /// That a join kept pieces that only touch as separate bodies, with the edit that makes them
