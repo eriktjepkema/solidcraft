@@ -366,13 +366,17 @@ fn clearing_a_joint_pick_lets_the_part_move_and_be_picked_again() {
 
 #[test]
 fn a_joint_origin_plane_or_axis_holds_its_part_until_cleared() {
-    for item in ["XY", "Z"] {
+    for item in ["XY", "Z", "the component"] {
         let (mut h, _, free) = two_parts();
         h.call("ui.camera", json!({"target": [38, 0, 0]}));
         h.app.start("joint.create");
         h.settle();
         let name = solidcraft_engine::origins::key(&[free], item);
-        let pick = if item == "XY" { Sel::Plane { name, feature: None } } else { Sel::Axis { name, feature: None } };
+        let pick = match item {
+            "XY" => Sel::Plane { name, feature: None },
+            "Z" => Sel::Axis { name, feature: None },
+            _ => Sel::Occurrence { path: vec![free] },
+        };
         h.app.dialog.as_mut().unwrap().pick(&h.app.session, pick.clone());
         h.settle();
         let (a, b) = (screen(&mut h, Vec3::new(25.0, 5.0, 10.0)), screen(&mut h, Vec3::new(25.0, 35.0, 10.0)));

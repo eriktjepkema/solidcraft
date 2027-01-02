@@ -967,7 +967,7 @@ fn representative(h: &Harness, command: &str) -> Dialog {
             } else {
                 vec![Sel::Body { name: name.into() }]
             }
-        } else if input.accept == crate::dialogs_assembly::SNAPS {
+        } else if input.accept == crate::dialogs_assembly::SNAPS || input.is_frame() {
             // A joint origin takes datums too now (PLANES, AXES), but a joint's two sides must
             // sit on different components: face snaps keep each side on its own component.
             vec![face_sel(s, point).unwrap()]
@@ -7365,11 +7365,10 @@ fn fields_of_one_purpose_take_the_same_picks() {
     /// - A boss, a rest and a snap fit stand on a flat face. Trim's Keep and a helix's start and end
     ///   take a place on a face, and no sketch point.
     /// - Thread and Shaft Spline take the round face, and no edge of it.
-    /// - The Joint window's own fields are built by hand until they take a position with a direction.
     /// - Section Analysis takes axes, edges and points as well, and works its plane out of them.
     /// - Align's sides take no component for bodies, which follow a frame on their own component
     ///   only, and no sketch point for components.
-    const EXCEPTIONS: [&str; 31] = [
+    const EXCEPTIONS: [&str; 28] = [
         "construct.axis.edge: Edge",
         "construct.axis.normal_to_face: Face or plane",
         "construct.plane.axis_point: Axis",
@@ -7379,9 +7378,6 @@ fn fields_of_one_purpose_take_the_same_picks() {
         "construct.plane.two_edges: Second edge",
         "frame.rotate_member: ui.rotate_member.parallel_to",
         "inspect.section: Plane",
-        "joint.as_built: Position",
-        "joint.create: Component 1",
-        "joint.create: Component 2",
         "occurrence.align, frames: From",
         "occurrence.align, frames: To",
         "plastic.boss: Position",
@@ -7556,7 +7552,15 @@ fn fields_of_one_purpose_take_the_same_picks() {
     frames.sort_unstable();
     assert_eq!(
         frames,
-        ["occurrence.align, frames: From", "occurrence.align, frames: To", "solid.align, frames: From", "solid.align, frames: To"],
+        [
+            "joint.as_built: Position",
+            "joint.create: Component 1",
+            "joint.create: Component 2",
+            "occurrence.align, frames: From",
+            "occurrence.align, frames: To",
+            "solid.align, frames: From",
+            "solid.align, frames: To"
+        ],
         "the fields for a position and a direction"
     );
 
