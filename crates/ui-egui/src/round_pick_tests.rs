@@ -116,6 +116,66 @@ fn axis_inputs_take_only_edges_and_faces_that_have_an_axis() {
     assert_eq!(d.candidate(&h.app.session, &hit(&cap)), None);
 }
 
+/// Beside the shaft, an elliptic post: a straight edge of a block and the post's rim, as picks.
+fn straight_and_ellipse(h: &mut Harness) -> (Sel, Sel) {
+    h.app.run("solid.box", json!({"length": 10, "width": 10, "height": 10, "corner": [0, 40, 0], "body_name": "Block"})).unwrap();
+    h.app.run("sketch.create", json!({"plane": "XY", "name": "Oval"})).unwrap();
+    h.app.run("sketch.ellipse", json!({"center": [0, 80], "major": [10, 80], "minor_radius": 5})).unwrap();
+    h.app.run("sketch.finish", json!({})).unwrap();
+    h.app.run("solid.extrude", json!({"sketch": "Oval", "distance": 10, "operation": "new", "body_name": "Post"})).unwrap();
+    h.frames(2);
+    let st = h.app.session.world_state().unwrap();
+    let edge = |body: &str, want: &dyn Fn(&[Vec3]) -> bool| {
+        let edges = &st.body(body).unwrap().mesh().edges;
+        let index = edges.iter().position(|e| want(e)).unwrap();
+        Sel::Edge { body: body.into(), index, point: crate::viewport::polyline_mid(&edges[index]) }
+    };
+    (edge("Block", &|_| true), edge("Post", &|e| e.len() > 2 && e.iter().all(|p| p.z > 9.0)))
+}
+
+/// #39315: these two fields lit up and held a pick that their command then refused.
+#[test]
+fn axis_through_edge_and_cylinder_take_only_what_their_command_builds_from() {
+    let mut h = shaft();
+    let (straight, ellipse) = straight_and_ellipse(&mut h);
+    let (wall, rim, cap) = picks(&h);
+    let cases = [
+        ("construct.axis.edge", vec![&straight], vec![&rim, &ellipse]),
+        ("construct.axis.through_cylinder", vec![&wall, &rim, &straight], vec![&cap, &ellipse]),
+    ];
+    for (cmd, takes, refuses) in cases {
+        for sel in takes {
+            h.app.session.selection.clear();
+            h.app.start(cmd);
+            let d = h.app.dialog.take().unwrap();
+            assert_eq!(d.candidate(&h.app.session, &hit(sel)), Some(sel.clone()), "{cmd} takes {sel:?}");
+            // Selected first, it fills the field, and the command builds the axis from it.
+            h.app.session.selection = vec![sel.clone()];
+            h.app.start(cmd);
+            let d = h.app.dialog.take().unwrap();
+            assert_eq!(d.inputs[0].items, vec![sel.clone()], "{cmd} starts with {sel:?}");
+            for (id, params) in crate::dialogs::apply_commands(&h.app, &d).unwrap() {
+                h.app.run(&id, params).unwrap();
+            }
+        }
+        for sel in refuses {
+            h.app.session.selection.clear();
+            h.app.start(cmd);
+            let mut d = h.app.dialog.take().unwrap();
+            assert_eq!(d.candidate(&h.app.session, &hit(sel)), None, "{cmd} does not take {sel:?}");
+            // The command refuses it, so the field loses nothing.
+            d.inputs[0].items = vec![sel.clone()];
+            for (id, params) in crate::dialogs::apply_commands(&h.app, &d).unwrap() {
+                assert!(h.app.run(&id, params).is_err(), "{cmd} refuses {sel:?}");
+            }
+            h.app.session.selection = vec![sel.clone()];
+            h.app.start(cmd);
+            let d = h.app.dialog.take().unwrap();
+            assert!(d.inputs[0].items.is_empty(), "{cmd} starts without {sel:?}");
+        }
+    }
+}
+
 #[test]
 fn revolve_keeps_a_round_pick_as_a_reference_and_reopens_it() {
     let mut h = shaft();
@@ -262,7 +322,7 @@ fn point_inputs_take_a_circles_centre() {
     h.app.start("solid.hole");
     let d = h.app.dialog.clone().unwrap();
     let hits = [hit(&rim), hit(&cap)];
-    let snap = d.face_snap(&h.app.session, &hits);
+    let snap = d.face_snap(&h.app.session, &hits, true);
     let Some(Sel::Face { point, .. }) = d.candidate_on(&h.app.session, &hit(&rim), snap.as_ref()) else { panic!("no place") };
     assert!(point.dist(Vec3::new(40.0, 0.0, 10.0)) < 1e-6, "{point:?}");
 }
@@ -370,8 +430,12 @@ fn every_point_field_takes_every_kind_of_model_point() {
         Value::String(kind) => reference["type"] == "snap" && reference["kind"] == json!(kind),
         whole => reference == whole,
     };
+    // Offset Plane keeps the round edge that was picked, which stands for its centre (#40242).
+    let Sel::Edge { point: on_rim, .. } = &rim else { panic!("{rim:?}") };
+    let rim_kept = json!({"edge": [on_rim.x, on_rim.y, on_rim.z]});
     for (cmd, label, key) in [("construct.plane.offset", "Through point", "through"), ("construct.plane.at_angle", "Pivot", "pivot")] {
         for (kind, over, hit, at, want) in &kinds {
+            let want = if (key, *kind) == ("through", "circle centre") { &rim_kept } else { want };
             let input = point_field(&mut h, cmd, label);
             let sel = point_pick(&mut h, *over, hit).unwrap_or_else(|| panic!("{cmd}, {label}: no {kind}"));
             let d = h.app.dialog.as_mut().unwrap();
@@ -591,4 +655,138 @@ fn an_edited_plane_about_a_sketch_line_keeps_its_side_and_its_pivot() {
     d.pick(&h.app.session, Sel::Vertex { body: String::new(), point: Vec3::ZERO });
     redefine(&mut h, &d);
     check(&h, 136.0, Vec3::ZERO, "edited with the origin as the pivot");
+}
+
+/// #39314: a field takes a pick or leaves it whichever way the pick comes: under the pointer (the
+/// hover and the click), selected before the dialog opened, or in a box. The picks the ways still
+/// treat differently stand in `DIFFER`, with who takes them. The list only gets shorter.
+#[test]
+fn every_way_into_a_field_takes_the_same_picks() {
+    use crate::dialogs::Dialog;
+    use crate::dialogs::field_takes::{Way, takes};
+    use crate::selection::SelInput;
+    const DIFFER: [&str; 6] = [
+        // A box takes the first edge it finds, with or without an axis. It collects no faces for a
+        // field that takes edges or flat faces, so the two with a face do not come up in the view.
+        "axis, flat face: box",
+        "axis, elliptic edge: box",
+        "plane, round face: box",
+        // Under the pointer the edge stands for its centre.
+        "point, circular edge: pointer",
+        // Under the pointer the point is taken only where it lies on the face there. Selected
+        // before, only a 3D sketch's point comes as this pick (a flat sketch's point comes as an
+        // external one, which the field leaves), and a box collects no sketch points for it.
+        "place on a face, sketch point: selected and box",
+        // The view offers a point on another copy to a joint origin's field only.
+        "place on a face, sketch point on another copy: pointer",
+    ];
+    let mut h = shaft();
+    let sketch = h.app.run("sketch.create", json!({"plane": "XY", "name": "Oval"})).unwrap()["sketch"].as_u64().unwrap();
+    h.app.run("sketch.point", json!({"point": [12, 7], "id": "mark"})).unwrap();
+    h.app.run("sketch.ellipse", json!({"center": [0, 80], "major": [10, 80], "minor_radius": 5})).unwrap();
+    h.app.run("sketch.finish", json!({})).unwrap();
+    h.app.run("solid.extrude", json!({"sketch": "Oval", "distance": 10, "operation": "new", "body_name": "Post"})).unwrap();
+    h.frames(2);
+    let (wall, rim, cap) = picks(&h);
+    let oval = {
+        let st = h.app.session.world_state().unwrap();
+        let edges = &st.body("Post").unwrap().mesh().edges;
+        let index = edges.iter().position(|e| e.len() > 2 && e.iter().all(|p| p.z > 9.0)).unwrap();
+        Sel::Edge { body: "Post".into(), index, point: crate::viewport::polyline_mid(&edges[index]) }
+    };
+    let origin = Sel::Vertex { body: String::new(), point: Vec3::ZERO };
+    let named_origin = Sel::ConstructionPoint { name: "O".into(), feature: None };
+    let copy = Sel::PlacedSketchPoint { sketch, id: "mark".into(), path: vec![1] };
+    let samples: [(&str, Hit, Sel); 11] = [
+        ("flat face", hit(&cap), cap),
+        ("round face", hit(&wall), wall),
+        ("circular edge", hit(&rim), rim),
+        ("elliptic edge", hit(&oval), oval),
+        ("plane", Hit::Plane { name: "XY".into(), point: Vec3::ZERO, feature: None }, Sel::Plane { name: "XY".into(), feature: None }),
+        ("axis", Hit::Axis { name: "Z".into(), feature: None }, Sel::Axis { name: "Z".into(), feature: None }),
+        (
+            "corner",
+            Hit::Vertex { body: "Post".into(), point: Vec3::new(10.0, 80.0, 0.0) },
+            Sel::Vertex { body: "Post".into(), point: Vec3::new(10.0, 80.0, 0.0) },
+        ),
+        ("origin", Hit::Vertex { body: String::new(), point: Vec3::ZERO }, origin),
+        ("origin by name", Hit::ConstructionPoint { name: "O".into(), feature: None }, named_origin),
+        (
+            "sketch point",
+            Hit::SketchPoint { sketch, id: "mark".into(), at: cad_values::Vec2::new(12.0, 7.0) },
+            Sel::SketchPoint { id: format!("{sketch}:mark") },
+        ),
+        ("sketch point on another copy", Hit::PlacedSketchPoint { sketch, id: "mark".into(), path: vec![1], at: Vec3::new(12.0, 7.0, 0.0) }, copy),
+    ];
+    let fields = [
+        ("axis", SelInput::axis("Axis")),
+        ("direction", SelInput::direction("Direction")),
+        ("plane", SelInput::plane("Plane")),
+        ("point", SelInput::point("Point")),
+        ("place on a face", SelInput::face_place("Face")),
+        ("round face", SelInput::round_face("Face")),
+        ("joint origin", SelInput::joint_origin("Snap")),
+    ];
+    let s = &h.app.session;
+    let mut differ = Vec::new();
+    for (field, input) in fields {
+        let d = Dialog::new(Kind::Mirror, vec![input]);
+        for (name, hit, sel) in &samples {
+            let mut by = vec![];
+            if d.candidate(s, hit).is_some() {
+                by.push("pointer");
+            }
+            for (way, word) in [(Way::Selected, "selected"), (Way::Boxed, "box")] {
+                if takes(s, &d.kind, &d.inputs[0], sel, way) {
+                    by.push(word);
+                }
+            }
+            if !by.is_empty() && by.len() < 3 {
+                differ.push(format!("{field}, {name}: {}", by.join(" and ")));
+            }
+        }
+    }
+    assert_eq!(differ, DIFFER, "picks that some ways take and others leave");
+}
+
+/// Offset Plane's Through point, a round edge with no snap woken: the plane goes through its
+/// centre, not the vertex on the edge (#40242).
+#[test]
+fn offset_plane_through_a_round_edge_goes_through_its_centre() {
+    let mut h = Harness::new();
+    h.app.run("solid.cylinder", json!({"base": [0, 0, 20], "axis": [1, 0, 0], "radius": 10, "height": 40, "body_name": "Rod"})).unwrap();
+    h.frames(2);
+    let rim = {
+        let st = h.app.session.world_state().unwrap();
+        let b = st.body("Rod").unwrap();
+        let mesh = b.mesh();
+        let (index, e) = mesh
+            .edges
+            .iter()
+            .enumerate()
+            .find(|(index, _)| solidcraft_engine::kernel::edge_circle(&b.body, *index).is_some_and(|c| c.center.x > 39.0))
+            .unwrap();
+        // A point on the edge off the height of its centre.
+        let point = *e.iter().max_by(|a, b| a.z.total_cmp(&b.z)).unwrap();
+        Sel::Edge { body: "Rod".into(), index, point }
+    };
+    h.app.start("construct.plane.offset");
+    let mut d = h.app.dialog.clone().unwrap();
+    d.active = 1;
+    d.inputs[0].items = vec![Sel::Plane { name: "XY".into(), feature: None }];
+    let picked = d.candidate(&h.app.session, &hit(&rim)).unwrap();
+    // The preview is drawn there too.
+    let shown = crate::dialogs_cell_grid::anchor_point(&h.app, &picked).unwrap();
+    assert!((shown.z - 20.0).abs() < 1e-6, "{shown:?}");
+    d.inputs[1].items = vec![picked];
+    let cmds = crate::dialogs::apply_commands(&h.app, &d).unwrap();
+    h.app.dialog = None;
+    let (_, p) = cmds.into_iter().find(|(c, _)| c == "construct.plane.offset").unwrap();
+    let made = h.app.run("construct.plane.offset", p.clone()).unwrap();
+    h.frames(2);
+    let st = h.app.session.world_state().unwrap();
+    let id = made["feature"].as_u64().unwrap();
+    let built = &st.construct.iter().find(|c| c.feature == id).unwrap().geom;
+    let solidcraft_engine::doc::construct::ConstructGeom::Plane(plane) = built else { panic!("{built:?}") };
+    assert!((plane.origin.z - 20.0).abs() < 1e-6, "{p}: {:?}", plane.origin);
 }
